@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+python-backend/.venv/
+python-backend/build/
+python-backend/__pycache__/
+python-backend/analysis/__pycache__/
+
+# Build outputs
+dist/
+src-tauri/target/
+src-tauri/binaries/
+
+# ML models (large files)
+python-backend/models/*.onnx
+python-backend/models/*.pt
+python-backend/models/*.h5
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
