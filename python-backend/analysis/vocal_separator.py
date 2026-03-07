@@ -6,9 +6,12 @@ chord detection accuracy by isolating harmonic content.
 """
 
 import os
+import logging
 import tempfile
 import numpy as np
 import soundfile as sf
+
+logger = logging.getLogger(__name__)
 
 try:
     import torch
@@ -40,16 +43,32 @@ class VocalSeparator:
             return
         if not HAS_DEMUCS:
             raise RuntimeError("demucs is not installed")
+        logger.info("Loading demucs model '%s'...", self.model_name)
         self.model = get_model(self.model_name)
         self.model.eval()
         if torch.cuda.is_available():
             self.model.cuda()
         self._loaded = True
+        logger.info("Demucs model loaded successfully")
+
+    def _load_audio(self, file_path: str):
+        """Load audio with fallback from torchaudio to soundfile+librosa."""
+        try:
+            waveform, sr = torchaudio.load(file_path)
+            return waveform, sr
+        except (ImportError, RuntimeError, Exception) as e:
+            logger.warning("torchaudio.load failed (%s), trying soundfile fallback", e)
+            import librosa
+            y, sr = librosa.load(file_path, sr=self.model.samplerate, mono=False)
+            waveform = torch.from_numpy(y)
+            if waveform.dim() == 1:
+                waveform = waveform.unsqueeze(0)
+            return waveform, sr
 
     def separate(self, file_path: str) -> dict[str, np.ndarray]:
         self._ensure_loaded()
 
-        waveform, sr = torchaudio.load(file_path)
+        waveform, sr = self._load_audio(file_path)
 
         if sr != self.model.samplerate:
             resampler = torchaudio.transforms.Resample(sr, self.model.samplerate)
@@ -99,6 +118,7 @@ class VocalSeparator:
             accompaniment = accompaniment[np.newaxis, :]
 
         sf.write(output_path, accompaniment.T, self.model.samplerate)
+        logger.info("Accompaniment saved to %s", output_path)
         return output_path
 
     def get_bass(self, file_path: str, output_path: str | None = None) -> str:

@@ -8,7 +8,7 @@ MINOR_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 
 
 
 class KeyDetector:
-    """Krumhansl-Schmuckler key-finding algorithm."""
+    """Krumhansl-Schmuckler key-finding algorithm with tuning correction."""
 
     def __init__(self, sr: int = 22050):
         self.sr = sr
@@ -16,7 +16,8 @@ class KeyDetector:
     def detect(self, file_path: str) -> dict:
         y, sr = librosa.load(file_path, sr=self.sr, mono=True)
 
-        chroma = librosa.feature.chroma_cqt(y=y, sr=sr)
+        tuning = librosa.estimate_tuning(y=y, sr=sr)
+        chroma = librosa.feature.chroma_cqt(y=y, sr=sr, tuning=tuning)
         chroma_avg = np.mean(chroma, axis=1)
 
         best_corr = -2.0

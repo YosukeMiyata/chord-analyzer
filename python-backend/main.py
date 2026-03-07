@@ -1,4 +1,5 @@
 import sys
+import logging
 import argparse
 import uvicorn
 from fastapi import FastAPI, HTTPException
@@ -6,10 +7,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from analysis.chord_detector import ChordDetector
 from analysis.ml_chord_detector import MLChordDetector
+from analysis.btc_chord_detector import BTCChordDetector
 from analysis.tempo_detector import TempoDetector
 from analysis.key_detector import KeyDetector
 from analysis.vocal_separator import VocalSeparator
 from analysis.lyrics_engine import LyricsEngine
+from analysis.chord_evaluator import evaluate_chords
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Chord Analyzer Backend")
 
@@ -22,6 +27,7 @@ app.add_middleware(
 
 basic_detector = ChordDetector()
 ml_detector = MLChordDetector()
+btc_detector = BTCChordDetector()
 tempo_detector = TempoDetector()
 key_detector = KeyDetector()
 vocal_separator = VocalSeparator()
@@ -32,6 +38,8 @@ class AnalyzeRequest(BaseModel):
     file_path: str
     mode: str = "standard"  # "fast" | "standard" | "accurate"
     remove_vocals: bool = False
+    a4_freq: float | None = None  # A4 tuning frequency in Hz (default: auto-detect, e.g. 432)
+    ground_truth: list[str] | None = None  # 正解のコード進行（時系列順）。指定時は検出結果を補正
 
 
 class ChordSegment(BaseModel):
@@ -57,22 +65,40 @@ def health():
 def analyze(request: AnalyzeRequest):
     try:
         analysis_path = request.file_path
+        logger.info("Analyzing: %s (mode=%s, remove_vocals=%s)",
+                     request.file_path, request.mode, request.remove_vocals)
 
         if request.remove_vocals and vocal_separator.available:
             try:
+                logger.info("Separating vocals...")
                 analysis_path = vocal_separator.get_accompaniment(request.file_path)
-            except Exception:
+                logger.info("Vocal separation complete: %s", analysis_path)
+            except Exception as e:
+                logger.error("Vocal separation failed: %s", e, exc_info=True)
                 analysis_path = request.file_path
 
         if request.mode == "fast":
             chords = basic_detector.detect(analysis_path)
             duration = basic_detector.get_duration(request.file_path)
+        elif btc_detector.available:
+            logger.info("Using BTC model for chord detection")
+            chords = btc_detector.detect(
+                analysis_path,
+                a4_freq=request.a4_freq,
+                ground_truth=request.ground_truth,
+                use_enhanced=True,
+            )
+            duration = btc_detector.get_duration(request.file_path)
         else:
-            chords = ml_detector.detect(analysis_path)
+            logger.info("BTC unavailable, falling back to template matching")
+            chords = ml_detector.detect(analysis_path, a4_freq=request.a4_freq)
             duration = ml_detector.get_duration(request.file_path)
 
         tempo = tempo_detector.detect(request.file_path)
         key_info = key_detector.detect(request.file_path)
+
+        logger.info("Analysis complete: %d chords, tempo=%.1f, key=%s %s",
+                     len(chords), tempo, key_info["key"], key_info["mode"])
 
         return AnalysisResult(
             chords=[
@@ -87,6 +113,61 @@ def analyze(request: AnalyzeRequest):
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Audio file not found")
     except Exception as e:
+        logger.error("Analysis failed: %s", e, exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+class EvaluateRequest(BaseModel):
+    file_path: str
+    ground_truth: list[str]
+    mode: str = "standard"
+    remove_vocals: bool = False
+    a4_freq: float | None = None
+    use_enhanced: bool = True  # True=改善後パイプライン、False=従来
+
+
+@app.post("/evaluate")
+def evaluate(request: EvaluateRequest):
+    """正解コード列と推定結果を比較し、精度メトリクスを返す。"""
+    try:
+        analysis_path = request.file_path
+        logger.info("Evaluating: %s (enhanced=%s)", request.file_path, request.use_enhanced)
+
+        if request.remove_vocals and vocal_separator.available:
+            try:
+                analysis_path = vocal_separator.get_accompaniment(request.file_path)
+            except Exception:
+                analysis_path = request.file_path
+
+        if request.mode == "fast":
+            chords = basic_detector.detect(analysis_path)
+            duration = basic_detector.get_duration(request.file_path)
+        elif btc_detector.available:
+            chords = btc_detector.detect(
+                analysis_path,
+                a4_freq=request.a4_freq,
+                use_enhanced=request.use_enhanced,
+            )
+            duration = btc_detector.get_duration(request.file_path)
+        else:
+            chords = ml_detector.detect(analysis_path, a4_freq=request.a4_freq)
+            duration = ml_detector.get_duration(request.file_path)
+
+        metrics = evaluate_chords(chords, request.ground_truth, duration)
+
+        return {
+            "metrics": metrics,
+            "detected_chords": [
+                {"start": c["start"], "end": c["end"], "chord": c["chord"]}
+                for c in chords
+            ],
+            "ground_truth": request.ground_truth,
+            "use_enhanced": request.use_enhanced,
+        }
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Audio file not found")
+    except Exception as e:
+        logger.error("Evaluation failed: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -122,6 +203,7 @@ def transcribe_lyrics(request: LyricsRequest):
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Audio file not found")
     except Exception as e:
+        logger.error("Lyrics transcription failed: %s", e, exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -129,7 +211,8 @@ def transcribe_lyrics(request: LyricsRequest):
 def capabilities():
     return {
         "vocal_separation": vocal_separator.available,
-        "ml_chord_detection": ml_detector.session is not None,
+        "ml_chord_detection": True,
+        "btc_model": btc_detector.available,
         "lyrics_transcription": lyrics_engine.available,
     }
 

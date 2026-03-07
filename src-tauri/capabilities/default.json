@@ -8,9 +8,11 @@
     "opener:default",
     "dialog:default",
     "dialog:allow-open",
+    "dialog:allow-save",
     "fs:default",
     "fs:allow-read-file",
     "fs:allow-read-text-file",
+    "fs:allow-write-text-file",
     "fs:allow-exists",
     {
       "identifier": "fs:scope",
@@ -33,6 +35,15 @@
           "name": "binaries/python-backend",
           "sidecar": true
         }
+      ]
+    },
+    {
+      "identifier": "http:default",
+      "allow": [
+        { "url": "http://127.0.0.1:18234/**" },
+        { "url": "http://127.0.0.1:18234" },
+        { "url": "http://localhost:18234/**" },
+        { "url": "http://localhost:18234" }
       ]
     }
   ]

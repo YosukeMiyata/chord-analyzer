@@ -19,23 +19,25 @@ interface UseAudioPlayerReturn {
   isPlaying: boolean;
   currentTime: number;
   duration: number;
+  volume: number;
   isReady: boolean;
   isLoading: boolean;
   error: string | null;
   initWaveSurfer: (container: HTMLElement, rawFilePath: string) => void;
-  play: () => void;
-  pause: () => void;
   toggle: () => void;
   seek: (time: number) => void;
+  setVolume: (v: number) => void;
   destroy: () => void;
 }
 
 export function useAudioPlayer(): UseAudioPlayerReturn {
   const wsRef = useRef<WaveSurfer | null>(null);
   const blobUrlRef = useRef<string | null>(null);
+  const volumeRef = useRef(0.8);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [volume, setVolumeState] = useState(0.8);
   const [isReady, setIsReady] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -85,6 +87,8 @@ export function useAudioPlayer(): UseAudioPlayerReturn {
             url: blobUrl,
           });
 
+          ws.setVolume(volumeRef.current);
+
           ws.on("ready", () => {
             setDuration(ws.getDuration());
             setIsReady(true);
@@ -97,10 +101,7 @@ export function useAudioPlayer(): UseAudioPlayerReturn {
             setIsLoading(false);
           });
 
-          ws.on("timeupdate", (time: number) => {
-            setCurrentTime(time);
-          });
-
+          ws.on("timeupdate", (time: number) => setCurrentTime(time));
           ws.on("play", () => setIsPlaying(true));
           ws.on("pause", () => setIsPlaying(false));
           ws.on("finish", () => setIsPlaying(false));
@@ -117,37 +118,38 @@ export function useAudioPlayer(): UseAudioPlayerReturn {
     [destroy]
   );
 
-  const play = useCallback(() => wsRef.current?.play(), []);
-  const pause = useCallback(() => wsRef.current?.pause(), []);
   const toggle = useCallback(() => wsRef.current?.playPause(), []);
 
   const seek = useCallback((time: number) => {
     if (wsRef.current) {
       const dur = wsRef.current.getDuration();
-      if (dur > 0) {
-        wsRef.current.seekTo(time / dur);
-      }
+      if (dur > 0) wsRef.current.seekTo(time / dur);
     }
   }, []);
 
+  const setVolume = useCallback((v: number) => {
+    const clamped = Math.max(0, Math.min(1, v));
+    volumeRef.current = clamped;
+    setVolumeState(clamped);
+    wsRef.current?.setVolume(clamped);
+  }, []);
+
   useEffect(() => {
-    return () => {
-      destroy();
-    };
+    return () => { destroy(); };
   }, [destroy]);
 
   return {
     isPlaying,
     currentTime,
     duration,
+    volume,
     isReady,
     isLoading,
     error,
     initWaveSurfer,
-    play,
-    pause,
     toggle,
     seek,
+    setVolume,
     destroy,
   };
 }

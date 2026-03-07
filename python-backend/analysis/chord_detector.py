@@ -1,6 +1,5 @@
 import numpy as np
 import librosa
-from scipy.spatial.distance import cosine
 from hmmlearn import hmm
 
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -44,24 +43,31 @@ NUM_CHORDS = len(CHORD_LABELS)
 
 
 def _match_chroma_to_chord(chroma_vector: np.ndarray) -> int:
+    """Match using presence/absence scoring to avoid bias toward complex chords."""
     norm = np.linalg.norm(chroma_vector)
     if norm < 1e-6:
         return NUM_CHORDS - 1
 
     chroma_normed = chroma_vector / norm
-    best_idx = -1
-    best_score = -1.0
+    best_idx = NUM_CHORDS - 1
+    best_score = 0.0
 
     for i, template in enumerate(CHORD_TEMPLATES):
         t_norm = np.linalg.norm(template)
         if t_norm < 1e-6:
             continue
-        score = np.dot(chroma_normed, template / t_norm)
+
+        on_mask = template > 0
+        off_mask = ~on_mask
+        on_energy = chroma_normed[on_mask].mean() if on_mask.any() else 0.0
+        off_energy = chroma_normed[off_mask].mean() if off_mask.any() else 0.0
+        score = on_energy - off_energy * 0.5
+
         if score > best_score:
             best_score = score
             best_idx = i
 
-    if best_score < 0.5:
+    if best_score < 0.05:
         return NUM_CHORDS - 1
     return best_idx
 
@@ -147,6 +153,25 @@ def _merge_consecutive(
     return segments
 
 
+def _get_beat_times(y: np.ndarray, sr: int) -> np.ndarray:
+    """Detect beat positions and return their times in seconds."""
+    tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr, units="frames")
+    if len(beat_frames) < 2:
+        duration = len(y) / sr
+        beat_times = np.arange(0, duration, 0.5)
+        return beat_times
+    beat_times = librosa.frames_to_time(beat_frames, sr=sr)
+    return beat_times
+
+
+def _sync_chroma_to_beats(
+    chroma: np.ndarray, beat_frames: np.ndarray
+) -> np.ndarray:
+    """Aggregate chroma features to beat boundaries using median."""
+    beat_chroma = librosa.util.sync(chroma, beat_frames, aggregate=np.median)
+    return beat_chroma
+
+
 class ChordDetector:
     def __init__(self, hop_length: int = 2048, sr: int = 22050):
         self.hop_length = hop_length
@@ -159,20 +184,40 @@ class ChordDetector:
             y=y, sr=sr, hop_length=self.hop_length, n_chroma=12
         )
 
-        n_frames = chroma.shape[1]
-        times = librosa.frames_to_time(
-            np.arange(n_frames), sr=sr, hop_length=self.hop_length
+        _tempo, beat_frames = librosa.beat.beat_track(
+            y=y, sr=sr, hop_length=self.hop_length, units="frames"
         )
 
+        if len(beat_frames) < 2:
+            n_frames = chroma.shape[1]
+            duration = len(y) / sr
+            beat_times = np.arange(0, duration, 0.5)
+            frame_indices = librosa.time_to_frames(
+                beat_times, sr=sr, hop_length=self.hop_length
+            )
+            frame_indices = np.clip(frame_indices, 0, n_frames - 1)
+            beat_chroma = chroma[:, frame_indices]
+        else:
+            beat_chroma = _sync_chroma_to_beats(chroma, beat_frames)
+            beat_times = librosa.frames_to_time(
+                beat_frames, sr=sr, hop_length=self.hop_length
+            )
+
+        if beat_chroma.shape[1] > len(beat_times):
+            beat_chroma = beat_chroma[:, :len(beat_times)]
+        elif len(beat_times) > beat_chroma.shape[1]:
+            beat_times = beat_times[:beat_chroma.shape[1]]
+
+        n_beats = beat_chroma.shape[1]
         chord_indices = np.array(
-            [_match_chroma_to_chord(chroma[:, i]) for i in range(n_frames)]
+            [_match_chroma_to_chord(beat_chroma[:, i]) for i in range(n_beats)]
         )
 
         smoothed = _smooth_with_hmm(chord_indices)
-        segments = _merge_consecutive(smoothed, times)
+        segments = _merge_consecutive(smoothed, beat_times)
 
         return [seg for seg in segments if seg["chord"] != "N.C." or (seg["end"] - seg["start"]) > 0.5]
 
     def get_duration(self, file_path: str) -> float:
-        duration = librosa.get_duration(filename=file_path)
+        duration = librosa.get_duration(path=file_path)
         return round(float(duration), 3)
